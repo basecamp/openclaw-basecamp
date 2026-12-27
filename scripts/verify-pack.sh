@@ -35,3 +35,16 @@ echo "$PACKED" | node -e "
     process.exit(1);
   }
 "
+
+# Linking the emitted ESM against the installed host catches SDK exports that
+# disappeared at runtime, even when the archive still contains both entries.
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const { id } = pkg.openclaw.channel;
+for (const entry of [...pkg.openclaw.extensions, pkg.openclaw.setupEntry]) {
+  const { default: plugin } = await import(entry);
+  assert.equal(entry === pkg.openclaw.setupEntry ? plugin.plugin.id : plugin.id, id, entry);
+}
+JS

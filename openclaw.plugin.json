@@ -136,6 +136,21 @@
             "additionalProperties": {
               "type": "object",
               "properties": {
+                "heartbeatVisibility": {
+                  "type": "object",
+                  "properties": {
+                    "showOk": {
+                      "type": "boolean"
+                    },
+                    "showAlerts": {
+                      "type": "boolean"
+                    },
+                    "useIndicator": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                },
                 "name": {
                   "type": "string"
                 },
@@ -313,21 +328,6 @@
                         }
                       },
                       "additionalProperties": false
-                    }
-                  },
-                  "additionalProperties": false
-                },
-                "heartbeatVisibility": {
-                  "type": "object",
-                  "properties": {
-                    "showOk": {
-                      "type": "boolean"
-                    },
-                    "showAlerts": {
-                      "type": "boolean"
-                    },
-                    "useIndicator": {
-                      "type": "boolean"
                     }
                   },
                   "additionalProperties": false
