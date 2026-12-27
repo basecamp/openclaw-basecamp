@@ -16,7 +16,8 @@
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { readJsonFileWithFallback, writeJsonFileAtomically } from "openclaw/plugin-sdk/json-store";
+import { writeJsonFileAtomically } from "openclaw/plugin-sdk/json-store";
+import { readStateObject } from "./read-state.js";
 import { resolvePluginStateDir } from "./state-dir.js";
 
 export type RecordingIndexEntry = {
@@ -63,10 +64,10 @@ function indexFilePath(accountId: string, stateDir?: string): string {
 
 async function loadIndex(accountId: string, stateDir?: string): Promise<RecordingIndex> {
   const filePath = indexFilePath(accountId, stateDir);
-  const { value } = await readJsonFileWithFallback<IndexFile>(filePath, {});
+  const value: IndexFile = (await readStateObject<IndexFile>(filePath)) ?? {};
   const cutoff = Date.now() - MAX_ENTRY_AGE_MS;
   const entries = new Map<string, RecordingIndexEntry>(
-    Object.entries(value).filter(([, entry]) => entry.updatedAt >= cutoff),
+    Object.entries(value).filter(([, entry]) => entry?.updatedAt >= cutoff),
   );
   let dirty = false;
 

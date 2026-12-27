@@ -9,7 +9,8 @@
  */
 
 import { join } from "node:path";
-import { readJsonFileWithFallback, writeJsonFileAtomically } from "openclaw/plugin-sdk/json-store";
+import { writeJsonFileAtomically } from "openclaw/plugin-sdk/json-store";
+import { readStateObject } from "./read-state.js";
 
 export interface PollCursors {
   /** ISO timestamp of the most recent activity feed event processed. */
@@ -37,8 +38,7 @@ export class CursorStore {
 
   /** Load cursors from disk. Returns empty cursors if file doesn't exist. */
   async load(): Promise<PollCursors> {
-    const { value } = await readJsonFileWithFallback<PollCursors>(this.filePath, {});
-    this.cursors = value;
+    this.cursors = (await readStateObject<PollCursors>(this.filePath)) ?? {};
     this.dirty = false;
     return this.cursors;
   }
