@@ -10,7 +10,7 @@
  * - Webhook-active → 5x activity interval (via log assertion)
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -373,6 +373,30 @@ describe("poller dispatch flow", () => {
     await pollerPromise;
 
     expect(dispatched.some((d) => d.dedupKey === ev.dedupKey)).toBe(true);
+  });
+
+  it("leaves a failed assignment out of the persisted set so it can be verified again", async () => {
+    const cursors = new CursorStore(tmpDir, baseAccount.accountId);
+    cursors.setCustom("assignmentIds", '["100"]');
+    await cursors.save();
+    assignmentsEvents = [makeEvent("assignment", { recordingId: "200" })];
+    assignmentsKnownIds = new Set(["100", "200"]);
+    const ac = new AbortController();
+    const onEvent = vi.fn(async () => {
+      ac.abort();
+      throw new Error("membership check unavailable");
+    });
+    await startCompositePoller({
+      account: baseAccount,
+      cfg: {},
+      abortSignal: ac.signal,
+      stateDir: tmpDir,
+      log,
+      onEvent,
+    });
+    expect(onEvent).toHaveBeenCalledOnce();
+    await cursors.load();
+    expect(cursors.getCustom("assignmentIds")).toBe('["100"]');
   });
 
   it("webhook-active mode logs extended activity interval", async () => {

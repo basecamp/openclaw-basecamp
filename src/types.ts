@@ -150,6 +150,8 @@ export type BasecampInboundMeta = {
   assignees?: string[];
   /** True when agent's personId is in assignees. */
   assignedToAgent?: boolean;
+  /** Author of the current recording. The assignment event actor is the sender. */
+  assignmentCreatorId?: string;
   /** State marker extracted from comment text, e.g. "[APPROVED]". */
   stateMarker?: string;
   /** ISO date string for due-date-bearing recordables. */

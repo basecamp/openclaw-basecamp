@@ -16,7 +16,7 @@ import { getClient, rawOrThrow } from "../basecamp-client.js";
 import type { CircuitBreaker } from "../circuit-breaker.js";
 import { withCircuitBreaker } from "../retry.js";
 import type { BasecampAssignmentTodo, BasecampInboundMessage, ResolvedBasecampAccount } from "../types.js";
-import { normalizeAssignmentTodo } from "./normalize.js";
+import { assignmentUnavailable, resolveAssignment } from "./assignment-author.js";
 
 export interface AssignmentsPollResult {
   events: BasecampInboundMessage[];
@@ -71,6 +71,9 @@ function extractTodos(data: unknown): BasecampAssignmentTodo[] {
     items = data as BasecampAssignmentTodo[];
   } else {
     const resp = data as AssignmentsResponse;
+    if (!Array.isArray(resp?.priorities) && !Array.isArray(resp?.non_priorities)) {
+      throw new Error("Invalid assignment snapshot");
+    }
     items = [];
     if (Array.isArray(resp?.priorities)) {
       items.push(...resp.priorities);
@@ -99,7 +102,13 @@ export async function pollAssignments(opts: AssignmentsPollerOptions): Promise<A
     ? await withCircuitBreaker(opts.circuitBreaker.instance, opts.circuitBreaker.key, fetchAssignments)
     : await fetchAssignments();
 
-  const todos = extractTodos(data);
+  // A parent can be present solely to hold a nested step assigned to us.
+  // Leave it out of the set so a later assignment of the parent is visible.
+  const todos = extractTodos(data).filter(
+    (todo) =>
+      !todo.completed &&
+      (!todo.assignees || todo.assignees.some((person) => String(person.id) === String(account.personId))),
+  );
   const currentIds = new Set(todos.map((t) => String(t.id)));
 
   log?.debug?.(`[${account.accountId}] assignments: ${currentIds.size} current, ${knownIds.size} known`);
@@ -121,13 +130,15 @@ export async function pollAssignments(opts: AssignmentsPollerOptions): Promise<A
   const events: BasecampInboundMessage[] = [];
   for (const todo of todos) {
     const todoId = String(todo.id);
-    if (!newIds.has(todoId)) continue;
+    if (!newIds.delete(todoId)) continue;
 
     try {
-      const normalized = normalizeAssignmentTodo(todo, account);
-      events.push(normalized);
+      const event = await resolveAssignment(todo, account);
+      if (event) events.push(event);
+      else log?.warn?.(`[${account.accountId}] skipping unverified assignment id=${todo.id}`);
     } catch (err) {
-      log?.warn?.(`[${account.accountId}] failed to normalize assignment todo id=${todo.id}: ${String(err)}`);
+      if (!assignmentUnavailable(err)) currentIds.delete(todoId);
+      log?.warn?.(`[${account.accountId}] failed to verify assignment id=${todo.id}: ${String(err)}`);
     }
   }
 

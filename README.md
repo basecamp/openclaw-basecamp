@@ -110,6 +110,12 @@ messages:
 
 Mentions, DMs, assignments, and check-in prompts stay full user turns. `requireMention: true` on a bucket drops unmentioned traffic before it becomes a room event.
 
+### Polled assignments
+
+After the initial snapshot, the plugin checks each new [assignment](https://github.com/basecamp/bc-api/blob/master/sections/my_assignments.md) against the current item and its [assignment history](https://github.com/basecamp/bc-api/blob/master/sections/events.md). The person who added the service account is the sender for group and bucket policies. Both that person and the recording's author must still be [active project members](https://github.com/basecamp/bc-api/blob/master/sections/people.md#get-people-on-a-project) when the turn starts.
+
+The poller skips items with missing or contradictory evidence, including a missing assignment event. It retries failed network lookups. For projects where only specific members may start turns, set `buckets.<projectId>.allowFrom`. Review the agent's tool permissions separately.
+
 ### Bot-to-bot loops
 
 When several personas share a Campfire, the channel attaches bot-loop facts to any turn whose sender is another configured persona. Set the shared baseline once:

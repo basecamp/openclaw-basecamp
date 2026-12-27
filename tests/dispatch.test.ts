@@ -8,6 +8,7 @@
 
 import { recordOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getClient } from "../src/basecamp-client.js";
 import {
   resolveBasecampAccount,
   resolveBasecampAllowFrom,
@@ -471,6 +472,51 @@ describe("engagement gates", () => {
     const msg = eventWith({ recordableType: "Todo", assignedToAgent: true });
     const result = await dispatchBasecampEvent(msg, { account: mockAccount, cfg: mockCfg });
     expect(result).toBe(true);
+  });
+
+  it.each([
+    { members: [777, 888], admitted: true },
+    { members: [777], admitted: false },
+    { members: [888], admitted: false },
+  ])("checks the current author and assigner at admission ($members)", async ({ members, admitted }) => {
+    const msg = eventWith({
+      recordableType: "Todo",
+      assignedToAgent: true,
+      assignees: ["999"],
+      sources: ["assignments"],
+      assignmentCreatorId: "888",
+    });
+    const listForProject = vi.fn().mockResolvedValue(members.map((id) => ({ id })));
+    vi.mocked(getClient).mockReturnValueOnce({ people: { listForProject } } as any);
+    expect(await dispatchBasecampEvent(msg, { account: mockAccount, cfg: mockCfg })).toBe(admitted);
+    expect(listForProject).toHaveBeenCalledExactlyOnceWith(456);
+  });
+
+  it("keeps the sender gate on the assignment actor even if the author is allowed", async () => {
+    const msg = eventWith({
+      recordableType: "Todo",
+      assignedToAgent: true,
+      assignees: ["999"],
+      sources: ["assignments"],
+      assignmentCreatorId: "888",
+    });
+    vi.mocked(resolveBasecampBucketAllowFrom).mockReturnValue(["888"]);
+    expect(await dispatchBasecampEvent(msg, { account: mockAccount, cfg: mockCfg })).toBe(false);
+    expect(getClient).not.toHaveBeenCalled();
+  });
+
+  it("propagates transient project lookup failures so the poller can retry", async () => {
+    const msg = eventWith({
+      recordableType: "Todo",
+      assignedToAgent: true,
+      assignees: ["999"],
+      sources: ["assignments"],
+      assignmentCreatorId: "888",
+    });
+    vi.mocked(getClient).mockReturnValueOnce({
+      people: { listForProject: vi.fn().mockRejectedValue(new Error("offline")) },
+    } as any);
+    await expect(dispatchBasecampEvent(msg, { account: mockAccount, cfg: mockCfg })).rejects.toThrow("offline");
   });
 
   it("dispatches check-in reminders (Question from readings)", async () => {

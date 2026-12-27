@@ -345,6 +345,14 @@ export function createBasecampTurnAdapter(msg: BasecampInboundMessage, options: 
         return { kind: "drop" as const, reason: `ingress:${ingress.ingress.reasonCode}` };
       }
 
+      if (msg.meta.sources.includes("assignments")) {
+        const { assignmentMembersPresent } = await import("./inbound/assignment-author.js");
+        if (!(await assignmentMembersPresent(msg, account))) {
+          slog.warn("assignment_membership_denied", { correlationId, recording: msg.meta.recordingId });
+          return { kind: "drop" as const, reason: "assignment_membership_denied" };
+        }
+      }
+
       // ----- Resolve persona for outbound -----
       const personaAccountId = resolvePersonaAccountId(cfg, route.agentId);
       const outboundAccount = personaAccountId ? resolveBasecampAccount(cfg, personaAccountId) : account;
