@@ -90,6 +90,7 @@ describe("correlation IDs", () => {
       {
         id: 3,
         content: "Review PR",
+        creator: { id: 42, name: "Assigner" },
         bucket: { id: 100, name: "Test" },
       },
       mockAccount,

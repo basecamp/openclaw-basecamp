@@ -7,6 +7,10 @@ import type { BasecampAssignmentTodo, ResolvedBasecampAccount } from "../src/typ
 // ---------------------------------------------------------------------------
 
 const mockClient = {
+  todos: { get: vi.fn() },
+  cards: { get: vi.fn() },
+  cardSteps: { get: vi.fn() },
+  events: { list: vi.fn() },
   raw: {
     GET: vi.fn(),
   },
@@ -14,6 +18,7 @@ const mockClient = {
 
 vi.mock("../src/basecamp-client.js", () => ({
   getClient: vi.fn(() => mockClient),
+  isBasecampError: (err: any) => typeof err?.httpStatus === "number",
   numId: (_label: string, value: string | number) => Number(value),
   rawOrThrow: vi.fn(async (r: any) => {
     if (r?.error) throw new Error("API error");
@@ -122,11 +127,10 @@ describe("normalizeAssignmentTodo", () => {
     expect(msg.createdAt).toBe("2025-01-15T10:00:00Z");
   });
 
-  it("handles missing creator gracefully", () => {
-    const todo = makeTodo({ creator: undefined });
-    const msg = normalizeAssignmentTodo(todo, mockAccount);
-    expect(msg.sender.id).toBe("unknown");
-    expect(msg.sender.name).toBe("Unknown");
+  it("refuses to synthesize an assignment with an unknown sender", () => {
+    expect(() => normalizeAssignmentTodo(makeTodo({ creator: undefined }), mockAccount)).toThrow(
+      "Missing assignment actor",
+    );
   });
 
   it("includes due_on when present", () => {
@@ -146,9 +150,23 @@ describe("normalizeAssignmentTodo", () => {
 // pollAssignments
 // ---------------------------------------------------------------------------
 
+function change(id: number) {
+  return {
+    id: 10,
+    recording_id: id,
+    action: "assignment_changed",
+    created_at: "2025-01-15T14:00:00Z",
+    creator: { id: 77, name: "Assigner" },
+    details: { added_person_ids: [999] },
+  };
+}
+const options = { account: mockAccount, knownIds: new Set<string>(), isBootstrap: false, log };
+
 describe("pollAssignments", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockClient.todos.get.mockImplementation(async (id) => ({ ...makeTodo({ id, type: "Todo" }), status: "active" }));
+    mockClient.events.list.mockImplementation(async (id) => [change(id)]);
   });
 
   it("bootstraps on first poll — records IDs, emits nothing", async () => {
@@ -165,6 +183,8 @@ describe("pollAssignments", () => {
     });
 
     expect(result.events).toHaveLength(0);
+    expect(mockClient.todos.get).not.toHaveBeenCalled();
+    expect(mockClient.events.list).not.toHaveBeenCalled();
     expect(result.knownIds).toEqual(new Set(["1", "2", "3"]));
     expect(log.info).toHaveBeenCalledWith(expect.stringContaining("bootstrap: recording 3 existing assignments"));
   });
@@ -251,10 +271,10 @@ describe("pollAssignments", () => {
     expect(result.knownIds).toEqual(new Set(["10", "20"]));
   });
 
-  it("continues processing when individual normalization fails", async () => {
+  it("continues processing after an unverified item", async () => {
     mockAssignmentsResponse({
       priorities: [
-        { id: 1 } as any, // missing bucket — will throw
+        { id: 1 } as any, // missing bucket
         makeTodo({ id: 2 }),
       ],
       non_priorities: [],
@@ -270,7 +290,7 @@ describe("pollAssignments", () => {
     // One failed, one succeeded
     expect(result.events).toHaveLength(1);
     expect(result.events[0].meta.recordingId).toBe("2");
-    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("failed to normalize assignment todo id=1"));
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("skipping unverified assignment id=1"));
   });
 
   it("all events have assignedToAgent=true", async () => {
@@ -321,6 +341,90 @@ describe("pollAssignments", () => {
     const todo = makeTodo({ id: 50, type: "ScheduleEntry" });
     const msg = normalizeAssignmentTodo(todo, mockAccount);
     expect(msg.meta.recordableType).toBe("Schedule::Entry");
+  });
+
+  it("attributes a creator-less snapshot to the actual assigner and uses the fresh task body", async () => {
+    const item = makeTodo({ type: "todo", content: "Out of date", creator: undefined });
+    mockAssignmentsResponse({ priorities: [item], non_priorities: [item] });
+    mockClient.events.list.mockResolvedValueOnce([
+      { ...change(100), id: 11, details: { added_person_ids: [111] } },
+      { ...change(100), id: 1, creator: { id: 22 } },
+      change(100),
+    ]);
+    const result = await pollAssignments(options);
+    expect(mockClient.todos.get).toHaveBeenCalledExactlyOnceWith(100);
+    expect(mockClient.events.list).toHaveBeenCalledExactlyOnceWith(100);
+    expect(result.events).toMatchObject([
+      {
+        sender: { id: "77", name: "Assigner" },
+        text: "Fix the widget",
+        createdAt: change(100).created_at,
+        meta: { assignmentCreatorId: "42", assignees: ["999"] },
+      },
+    ]);
+  });
+
+  it.each([
+    { status: "archived" },
+    { completed: true },
+    { id: 800 },
+    { creator: undefined },
+    { bucket: { id: 900 } },
+    { assignees: [{ id: 700 }] },
+  ])("ignores a stale or incomplete recording %#", async (patch) => {
+    mockAssignmentsResponse([makeTodo()]);
+    mockClient.todos.get.mockResolvedValueOnce({ ...makeTodo(), status: "active", ...patch });
+    expect((await pollAssignments(options)).events).toEqual([]);
+    expect(mockClient.events.list).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { history: [] },
+    { history: [{ ...change(100), creator: undefined }] },
+    { history: [change(999)] },
+    { history: [change(100), { ...change(100), id: 11, details: { removed_person_ids: [999] } }] },
+  ])("does not substitute a task creator for missing or revoked assignment evidence %#", async ({ history }) => {
+    mockAssignmentsResponse([makeTodo()]);
+    mockClient.events.list.mockResolvedValueOnce(history);
+    expect((await pollAssignments(options)).events).toEqual([]);
+  });
+
+  it("verifies cards and nested steps independently, without dispatching a grouping parent", async () => {
+    const parent = makeTodo({
+      type: "card",
+      assignees: [],
+      children: [makeTodo({ id: 101, type: "step", parent: { id: 100 } })],
+    });
+    mockAssignmentsResponse([parent, makeTodo({ id: 102, type: "card" })]);
+    mockClient.cardSteps.get.mockResolvedValueOnce({
+      ...makeTodo({ id: 101, type: "Kanban::Step" }),
+      status: "active",
+      parent: { id: 100, type: "Kanban::Card" },
+    });
+    mockClient.cards.get.mockResolvedValueOnce({ ...makeTodo({ id: 102, type: "Kanban::Card" }), status: "active" });
+    const result = await pollAssignments(options);
+    expect(result.knownIds).toEqual(new Set(["101", "102"]));
+    expect(mockClient.cards.get).toHaveBeenCalledExactlyOnceWith(102);
+    expect(mockClient.cardSteps.get).toHaveBeenCalledExactlyOnceWith(101);
+    expect(result.events).toMatchObject([
+      { peer: { id: "recording:100" }, meta: { recordingId: "101", recordableType: "Kanban::Card" } },
+      { peer: { id: "recording:102" }, meta: { recordingId: "102", recordableType: "Kanban::Card" } },
+    ]);
+  });
+
+  it("keeps transient failures eligible and consumes inaccessible items without retrying", async () => {
+    mockAssignmentsResponse([makeTodo({ id: 1 }), makeTodo({ id: 2 }), makeTodo({ id: 3 })]);
+    mockClient.todos.get.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce({ httpStatus: 403 });
+    const result = await pollAssignments(options);
+    expect(result.events.map((e) => e.meta.recordingId)).toEqual(["3"]);
+    expect(result.knownIds).toEqual(new Set(["2", "3"]));
+    const retry = await pollAssignments({ ...options, knownIds: result.knownIds });
+    expect(retry.events.map((e) => e.meta.recordingId)).toEqual(["1"]);
+  });
+
+  it("rejects an invalid snapshot without treating all assignments as removed", async () => {
+    mockAssignmentsResponse(null);
+    await expect(pollAssignments(options)).rejects.toThrow("Invalid assignment snapshot");
   });
 
   it("dedup key includes updated_at to handle reassignment", async () => {

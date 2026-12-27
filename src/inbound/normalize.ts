@@ -547,14 +547,13 @@ export function normalizeAssignmentTodo(
   const text = raw.content ?? raw.title ?? "";
   const html = text;
 
-  const sender: BasecampSender = raw.creator
-    ? {
-        id: String(raw.creator.id),
-        name: raw.creator.name,
-        email: raw.creator.email_address,
-        avatarUrl: raw.creator.avatar_url,
-      }
-    : { id: "unknown", name: "Unknown" };
+  if (!raw.creator?.id) throw new Error("Missing assignment actor");
+  const sender: BasecampSender = {
+    id: String(raw.creator.id),
+    name: raw.creator.name,
+    email: raw.creator.email_address,
+    avatarUrl: raw.creator.avatar_url,
+  };
 
   // Use the actual type from the API response when available (e.g. "Todo",
   // "Schedule"). Fall back to "Todo" for legacy/untyped payloads.

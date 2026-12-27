@@ -486,6 +486,8 @@ export async function startCompositePoller(opts: CompositePollerOptions): Promis
         let deduped = 0;
         for (const event of result.events) {
           const outcome = await processGuardedEvent("assignments", event, { crossSource: false });
+          // A failed membership lookup or turn must remain eligible for re-verification.
+          if (outcome === "error") result.knownIds.delete(event.meta.recordingId);
           if (outcome === "dispatched") dispatched++;
           else if (outcome === "dropped") dropped++;
           else if (outcome === "deduped") deduped++;
