@@ -37,6 +37,7 @@ const KIND_TO_RECORDABLE_TYPE: Record<string, BasecampRecordableType> = {
   comment_created: "Comment",
 
   // Campfire / Chat
+  chat_line_created: "Chat::Line",
   chat_transcript_created: "Chat::Transcript",
   chat_transcript_rollup: "Chat::Transcript",
 
@@ -140,6 +141,7 @@ function resolveRecordableType(kind: string, recordingType?: string): BasecampRe
 
 const READINGS_TYPE_MAP: Record<string, BasecampRecordableType> = {
   Card: "Kanban::Card",
+  Chat: "Chat::Transcript",
   ChatLine: "Chat::Line",
   Ping: "Chat::Transcript",
   Message: "Message",
@@ -154,7 +156,8 @@ const READINGS_TYPE_MAP: Record<string, BasecampRecordableType> = {
 };
 
 function normalizeRecordingType(type: string): BasecampRecordableType | undefined {
-  if (type in READINGS_TYPE_MAP) return READINGS_TYPE_MAP[type];
+  if (Object.hasOwn(READINGS_TYPE_MAP, type)) return READINGS_TYPE_MAP[type];
+  if (type.startsWith("Chat::Lines::")) return "Chat::Line";
 
   if (type.includes("::")) {
     const known: string[] = [
@@ -188,30 +191,61 @@ function normalizeRecordingType(type: string): BasecampRecordableType | undefine
  * Supports /buckets/<id>/... and /circles/<id>/... (Pings).
  */
 export function parseBucketIdFromUrl(url: string): string | undefined {
-  const match = /\/(?:buckets|circles)\/(\d+)/.exec(url);
+  const match = /\/(?:buckets|circles)\/(\d+)(?=[/@.]|$)/.exec(url.split(/[?#]/, 1)[0]);
   return match ? match[1] : undefined;
 }
 
-/**
- * Extract recording ID from a Basecamp app URL.
- * Parses the last numeric path segment after the bucket/resource type:
- *   /buckets/123/messages/456 → "456"
- *   /buckets/123/chats/456/lines/789 → "789"
- *   /buckets/123/recordings/456 → "456"
- */
+const READING_RESOURCES: Record<string, BasecampRecordableType> = {
+  messages: "Message",
+  todos: "Todo",
+  todolists: "Todolist",
+  cards: "Kanban::Card",
+  chats: "Chat::Transcript",
+  lines: "Chat::Line",
+  comments: "Comment",
+  documents: "Document",
+  uploads: "Upload",
+  vaults: "Vault",
+  questions: "Question",
+  question_answers: "Question::Answer",
+  answers: "Question::Answer",
+  schedule_entries: "Schedule::Entry",
+  forwards: "Message",
+  replies: "Comment",
+};
+
+/** App links use @<line> and #__recording_<comment>. API links nest the child in the path. */
+function recordingTarget(url: string) {
+  const [path, fragment] = url.split("#", 2);
+  const pathname = path.split("?", 1)[0];
+  const circle = /\/circles\/\d+(?=[/@.]|$)/.test(pathname);
+  const resources = [...pathname.matchAll(/\/([a-z_]+)\/(\d+)(?=[/@.]|$)/g)].filter(
+    ([, key]) => key === "recordings" || Object.hasOwn(READING_RESOURCES, key),
+  );
+  const last = resources.at(-1);
+  const type = last && READING_RESOURCES[last[1]];
+  const line = /\/(?:chats|circles)\/\d+@(\d+)\/?$/.exec(pathname)?.[1];
+  const comment = /^__recording_(\d+)$/.exec(fragment ?? "")?.[1];
+  if (line) return { id: line, type: "Chat::Line" as const, parent: last?.[2], circle };
+  if (comment && last && comment !== last[2]) {
+    return { id: comment, type: "Comment" as const, parent: last[2], circle };
+  }
+  return { id: last?.[2], type, parent: resources.at(-2)?.[2], circle };
+}
+
 export function parseRecordingIdFromUrl(url: string): string | undefined {
-  // Match the last /<resource-type>/<numeric-id> in the URL
-  const match =
-    /\/(?:messages|todos|todolists|cards|chats|recordings|comments|documents|uploads|vaults|questions|question_answers|schedule_entries|lines|forwards|replies)\/(\d+)/.exec(
-      url,
-    );
-  return match ? match[1] : undefined;
+  return recordingTarget(url).id;
 }
 
-/** Extract recording ID from a readable_identifier (e.g., "Comment/123"). */
+/** Plain identifiers and Basecamp's unpadded Base64 GlobalIDs, never an Event or Bucket GID. */
 export function parseRecordingIdFromIdentifier(identifier: string): string | undefined {
-  const match = /\/(\d+)$/.exec(identifier);
-  return match ? match[1] : undefined;
+  if (identifier.startsWith("gid://")) return /^gid:\/\/bc3\/Recording\/(\d+)$/.exec(identifier)?.[1];
+  if (/^(Bucket|Event|Person)\//.test(identifier)) return undefined;
+  const plain = /^(\w+\/)+(\d+)$/.exec(identifier);
+  if (plain) return plain[2];
+  if (!/^[\w+-]+={0,2}$/.test(identifier)) return undefined;
+  const gid = Buffer.from(identifier, "base64url").toString("utf8");
+  return /^gid:\/\/bc3\/Recording\/(\d+)$/.exec(gid)?.[1];
 }
 
 // ---------------------------------------------------------------------------
@@ -332,10 +366,8 @@ export async function normalizeActivityEvent(
   // Parse recording ID from app_url — timeline events don't reliably
   // include recording.id in their JSON. Fall back to parent_recording_id
   // for comment events, then to the event's own ID as last resort.
-  let recordingId: string | undefined;
-  if (raw.app_url) {
-    recordingId = parseRecordingIdFromUrl(raw.app_url);
-  }
+  const target = recordingTarget(raw.app_url ?? "");
+  let recordingId = target.id;
   if (!recordingId && raw.recording?.id) {
     recordingId = String(raw.recording.id);
   }
@@ -347,7 +379,7 @@ export async function normalizeActivityEvent(
     recordingId = String(raw.id);
   }
 
-  const parentRecordingId = raw.parent_recording_id ? String(raw.parent_recording_id) : undefined;
+  const parentRecordingId = raw.parent_recording_id ? String(raw.parent_recording_id) : target.parent;
 
   const content = raw.recording?.content ?? raw.summary_excerpt ?? raw.title ?? "";
   const text = content ? htmlToPlainText(content) : (raw.title ?? "");
@@ -366,7 +398,8 @@ export async function normalizeActivityEvent(
   // Detect Pings: activity events for Pings use /circles/<id> URLs
   // instead of /buckets/<id>. Also check recording.type if available.
   const isPing =
-    raw.app_url?.includes("/circles/") === true ||
+    raw.bucket.type === "Circle" ||
+    target.circle ||
     raw.recording?.type === "Ping" ||
     raw.recording?.recordable_type === "Ping";
 
@@ -438,6 +471,12 @@ export async function normalizeActivityEvent(
 // Readings normalization
 // ---------------------------------------------------------------------------
 
+/** unread_at can stay fixed while additional lines arrive on an unread chat. */
+export function readingTimestamp(raw: BasecampReadingsEntry): string {
+  const unread = raw.unread_at ?? raw.created_at;
+  return raw.updated_at && Date.parse(raw.updated_at) > Date.parse(unread) ? raw.updated_at : unread;
+}
+
 export function normalizeReadingsEvent(
   raw: BasecampReadingsEntry,
   account: ResolvedBasecampAccount,
@@ -446,19 +485,16 @@ export function normalizeReadingsEvent(
   const bucketId = raw.app_url ? parseBucketIdFromUrl(raw.app_url) : undefined;
   if (!bucketId) return null;
 
-  // Parse recording ID from app_url first, then identifier, then fallback
-  let recordingId: string | undefined;
-  if (raw.app_url) {
-    recordingId = parseRecordingIdFromUrl(raw.app_url);
-  }
-  if (!recordingId && raw.readable_identifier) {
-    recordingId = parseRecordingIdFromIdentifier(raw.readable_identifier);
-  }
-  if (!recordingId) {
-    recordingId = String(raw.id);
-  }
-
-  const recordableType = normalizeRecordingType(raw.type);
+  const target = recordingTarget(raw.app_url ?? "");
+  const isPing = target.circle || raw.type === "Ping" || raw.section === "pings";
+  const recordingId = target.id ?? parseRecordingIdFromIdentifier(raw.readable_identifier ?? "") ?? String(raw.id);
+  // "Mention" describes why the item is in Hey!, not the underlying recording.
+  const recordableType =
+    raw.type === "Mention"
+      ? (target.type ?? (isPing ? "Chat::Transcript" : undefined))
+      : target.type === "Chat::Line" && (isPing || raw.type === "Chat")
+        ? "Chat::Line"
+        : normalizeRecordingType(raw.type);
 
   // Unknown type → drop with metric rather than misclassifying as Document
   if (!recordableType) {
@@ -466,7 +502,6 @@ export function normalizeReadingsEvent(
     return null;
   }
 
-  const isPing = raw.type === "Ping";
   // readings participants uses other_circle_people() which excludes the caller — add 1.
   const participantCount = raw.participants ? raw.participants.length + 1 : undefined;
 
@@ -474,13 +509,16 @@ export function normalizeReadingsEvent(
   const html = raw.content_excerpt ?? "";
 
   const sgids = extractAttachmentSgids(html);
-  const isAgentMentioned = mentionsAgent(html, account.attachableSgid, account.personId) || raw.section === "mentions";
+  const isAgentMentioned =
+    raw.type === "Mention" ||
+    raw.section === "mentions" ||
+    mentionsAgent(html, account.attachableSgid, account.personId);
 
   const sender: BasecampSender = raw.creator
     ? {
         id: String(raw.creator.id),
         name: raw.creator.name,
-        email: raw.creator.email_address,
+        email: raw.creator.email_address ?? undefined,
         avatarUrl: raw.creator.avatar_url,
       }
     : { id: "unknown", name: "Unknown" };
@@ -488,6 +526,7 @@ export function normalizeReadingsEvent(
   const peer = resolveBasecampPeer({
     recordableType,
     recordingId,
+    parentRecordingId: target.parent,
     bucketId,
     isPing,
     participantCount,
@@ -504,13 +543,19 @@ export function normalizeReadingsEvent(
     mentionsAgent: isAgentMentioned,
     attachments: (raw.previewable_attachments ?? []).map((a) => ({
       sgid: a.sgid ?? "",
-      url: a.url,
+      url: a.download_url ?? a.preview_url ?? a.url,
+      byteSize: a.byte_size,
+      filename: a.filename,
       contentType: a.content_type,
     })),
     sources: ["readings"],
   };
 
-  const dedupPrimary = replayPrimaryKey("reading", String(raw.id));
+  if (recordableType === "Chat::Line" || recordableType === "Comment") meta.messageId = recordingId;
+  // A reading survives multiple unread transitions. The notification ID alone
+  // would suppress every follow-up for the lifetime of the replay guard.
+  const timestamp = readingTimestamp(raw);
+  const dedupPrimary = replayPrimaryKey("reading", `${raw.id}:${timestamp}`);
 
   return {
     channel: "basecamp",
@@ -522,7 +567,7 @@ export function normalizeReadingsEvent(
     html,
     meta,
     dedupKey: dedupPrimary,
-    createdAt: raw.unread_at ?? raw.created_at,
+    createdAt: timestamp,
     correlationId: crypto.randomUUID(),
   };
 }

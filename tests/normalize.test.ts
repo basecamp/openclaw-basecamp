@@ -20,7 +20,6 @@ import {
 } from "../src/inbound/normalize.js";
 import type {
   BasecampActivityEvent,
-  BasecampPeer,
   BasecampReadingsEntry,
   BasecampWebhookPayload,
   ResolvedBasecampAccount,
@@ -579,12 +578,12 @@ describe("normalizeReadingsEvent", () => {
     expect(msg!.meta.mentionsAgent).toBe(true);
   });
 
-  it("dedup key is reading:<reading.id>", () => {
+  it("includes the transition time in a reading key", () => {
     const raw = makeReadingsEntry({ id: 555 });
     const msg = normalizeReadingsEvent(raw, mockAccount);
 
     expect(msg).not.toBeNull();
-    expect(msg!.dedupKey).toBe("reading:555");
+    expect(msg!.dedupKey).toBe(`reading:555:${raw.created_at}`);
   });
 
   it("uses unread_at for createdAt when available", () => {
@@ -1062,5 +1061,53 @@ describe("unknown kind drop policy", () => {
 
     expect(msg).not.toBeNull();
     expect(msg!.meta.recordableType).toBe("Upload");
+  });
+});
+
+describe("Hey! recording targets", () => {
+  it.each([
+    ["buckets/100/chats/200@300", "Chat::Line", "300", "recording:200"],
+    ["buckets/100/chats/200/lines/300.json", "Chat::Line", "300", "recording:200"],
+    ["circles/100@300", "Chat::Line", "300", "ping:100"],
+    ["buckets/100/messages/200?source=hey#__recording_300", "Comment", "300", "recording:200"],
+    ["buckets/100/messages/200/comments/300", "Comment", "300", "recording:200"],
+    ["buckets/100/card_tables/201/cards/300", "Kanban::Card", "300", "recording:300"],
+    ["buckets/100/todos/300", "Todo", "300", "recording:300"],
+    ["buckets/100/documents/300?next=/chats/999", "Document", "300", "recording:300"],
+    ["buckets/100/messages/300", "Message", "300", "recording:300"],
+  ])("preserves the recording and conversation for mentions on %s", (path, recordableType, recordingId, peerId) => {
+    const raw = makeReadingsEntry({ type: "Mention", app_url: `https://3.basecamp.com/7/${path}` });
+    expect(normalizeReadingsEvent(raw, mockAccount)).toMatchObject({
+      meta: { bucketId: "100", recordingId, recordableType, mentionsAgent: true },
+      peer: { id: peerId },
+    });
+  });
+
+  it("retains current attachment metadata for a non-chat mention", () => {
+    const msg = normalizeReadingsEvent(
+      makeReadingsEntry({
+        type: "Mention",
+        previewable_attachments: [{ download_url: "https://example.org/file", filename: "report.txt", byte_size: 22 }],
+      }),
+      mockAccount,
+    );
+    expect(msg?.meta.attachments).toMatchObject([
+      { url: "https://example.org/file", filename: "report.txt", byteSize: 22 },
+    ]);
+  });
+
+  it("only accepts recording GlobalIDs", () => {
+    const encode = (kind: string) => Buffer.from(`gid://bc3/${kind}/1234`).toString("base64url");
+    expect(parseRecordingIdFromIdentifier(encode("Recording"))).toBe("1234");
+    expect(parseRecordingIdFromIdentifier(encode("Bucket"))).toBeUndefined();
+    expect(parseRecordingIdFromIdentifier(encode("Event"))).toBeUndefined();
+  });
+
+  it("distinguishes successive updates of one unread entry", () => {
+    const raw = makeReadingsEntry({ unread_at: "2025-02-01T10:00:00Z" });
+    const first = normalizeReadingsEvent(raw, mockAccount);
+    const next = normalizeReadingsEvent({ ...raw, updated_at: "2025-02-01T10:00:01Z" }, mockAccount);
+    expect(next?.dedupKey).not.toEqual(first?.dedupKey);
+    expect(next?.createdAt).toBe("2025-02-01T10:00:01Z");
   });
 });

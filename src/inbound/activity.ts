@@ -7,7 +7,7 @@
  * timestamp.
  */
 
-import { getClient, rawOrThrow } from "../basecamp-client.js";
+import { getClient } from "../basecamp-client.js";
 import type { CircuitBreaker } from "../circuit-breaker.js";
 import { withCircuitBreaker } from "../retry.js";
 import type { BasecampActivityEvent, BasecampInboundMessage, ResolvedBasecampAccount } from "../types.js";
@@ -17,6 +17,7 @@ export interface ActivityPollResult {
   events: BasecampInboundMessage[];
   /** ISO timestamp of the newest event (for cursor advancement). */
   newestAt: string | undefined;
+  empty?: boolean;
 }
 
 export interface ActivityPollerOptions {
@@ -52,7 +53,7 @@ export async function pollActivityFeed(opts: ActivityPollerOptions): Promise<Act
     ? await withCircuitBreaker(opts.circuitBreaker.instance, opts.circuitBreaker.key, fetchTimeline)
     : await fetchTimeline();
   if (!Array.isArray(rawEvents) || rawEvents.length === 0) {
-    return { events: [], newestAt: undefined };
+    return { events: [], newestAt: undefined, empty: Array.isArray(rawEvents) };
   }
 
   log?.debug?.(`[${account.accountId}] activity feed: ${rawEvents.length} events`);
@@ -62,7 +63,7 @@ export async function pollActivityFeed(opts: ActivityPollerOptions): Promise<Act
 
   for (const raw of rawEvents) {
     // Client-side cursor filtering: skip events at or before cursor
-    if (since && raw.created_at <= since) {
+    if (since && Date.parse(raw.created_at) <= Date.parse(since)) {
       break; // Events are newest-first; once we hit the cursor, stop
     }
 
@@ -72,7 +73,7 @@ export async function pollActivityFeed(opts: ActivityPollerOptions): Promise<Act
         events.push(normalized);
       }
 
-      if (!newestAt || raw.created_at > newestAt) {
+      if (!newestAt || Date.parse(raw.created_at) > Date.parse(newestAt)) {
         newestAt = raw.created_at;
       }
     } catch (err) {

@@ -43,7 +43,7 @@ const { MockBasecampError, mockClient } = vi.hoisted(() => {
     comments: { create: vi.fn() },
     projects: { get: vi.fn() },
     attachments: { create: vi.fn() },
-    raw: { GET: vi.fn() },
+    pings: { get: vi.fn() },
   };
   return { MockBasecampError, mockClient };
 });
@@ -257,8 +257,10 @@ describe("outbound.sendBasecampText", () => {
 
   it("resolves ping:<id> to the circle transcript", async () => {
     const accountId = nextAccountId();
-    mockClient.raw.GET.mockResolvedValue({
-      data: { room_url: "https://3.basecamp.com/1/buckets/30/chats/616", people: [{ id: 1 }] },
+    mockClient.pings.get.mockResolvedValue({
+      id: 30,
+      room_url: "https://3.basecamp.com/1/buckets/30/chats/616",
+      people: [{ id: 1 }],
     });
     mockClient.campfires.createLine.mockResolvedValue({ id: 99 });
 

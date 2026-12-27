@@ -161,11 +161,11 @@ export function recordInboundMessageMappings(
   index: RecordingIndex,
   msg: {
     peer: { kind: "dm" | "group"; id: string };
-    meta: { bucketId: string; recordingId: string; recordableType: string };
+    meta: { bucketId: string; recordingId: string; recordableType: string; transcriptId?: string };
   },
   parent?: { id: string | number; type?: string },
 ): void {
-  const peerRecording = msg.peer.id.match(/^recording:(\d+)$/)?.[1];
+  const peerRecording = msg.meta.transcriptId ?? msg.peer.id.match(/^recording:(\d+)$/)?.[1];
   index.record(msg.meta.recordingId, {
     bucketId: msg.meta.bucketId,
     recordableType: msg.meta.recordableType,

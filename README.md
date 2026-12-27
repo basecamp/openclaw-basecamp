@@ -97,6 +97,12 @@ channels:
 
 `tokenFile` remains as shorthand for a `file` SecretRef. `openclaw secrets audit --check` reports which Basecamp fields are still plaintext.
 
+### Pings and mentions
+
+Keep the gateway running and send a **new** Ping or Campfire @mention after the first successful poll. The first poll snapshots the existing inbox to prevent replaying old conversations. The default readings interval is 60 seconds. With `dmPolicy: "pairing"`, approve the request before expecting an agent reply. Group Pings use the group policy.
+
+The plugin follows [Hey! notifications](https://github.com/basecamp/bc-api/blob/master/sections/my_notifications.md) to the original [Campfire lines](https://github.com/basecamp/bc-api/blob/master/sections/campfires.md). It keeps each [Ping](https://github.com/basecamp/bc-api/blob/master/sections/pings.md) on its Circle and replies through that Circle's Campfire. If the line lookup fails, look for `failed to process reading` in the gateway logs. The item stays unread for retry. Reading an item in another client before the next poll can remove it from the unread feed.
+
 ### Ambient project chatter
 
 Events that reach an agent because of `engage: ["conversation", "activity"]` -- unmentioned Campfire lines, comments, card moves -- are classified as room events rather than user turns by default: the agent sees them as quiet context and speaks only by calling the `message` tool. Set `messages.groupChat.unmentionedInbound: user_request` (globally, or per agent under `groupChat`) to make every engaged event a full turn again; `visibleReplies: message_tool` keeps ambient replies on the tool path:

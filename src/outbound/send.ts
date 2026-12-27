@@ -2,7 +2,7 @@
  * Outbound delivery adapter for Basecamp.
  *
  * Uses @37signals/basecamp for all Basecamp API writes. Provides:
- * - postCampfireLine: POST /buckets/{id}/chats/{id}/lines.json
+ * - postCampfireLine: POST /chats/{id}/lines.json
  * - postComment: POST /buckets/{id}/recordings/{id}/comments.json
  * - postReplyToEvent: dispatches to the correct endpoint based on recordableType
  * - ChannelOutboundAdapter.sendText for the OpenClaw outbound pipeline
@@ -13,10 +13,11 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { MediaFetchError, readRemoteMediaBuffer } from "openclaw/plugin-sdk/media-runtime";
 import { parseOutboundTarget } from "../adapters/outbound.js";
-import { getClient, isBasecampError, numId, rawOrThrow } from "../basecamp-client.js";
+import { getClient, isBasecampError, numId } from "../basecamp-client.js";
 import type { CircuitBreaker } from "../circuit-breaker.js";
 import { resolveBasecampAccount } from "../config.js";
 import { getRecordingIndex } from "../inbound/recording-index.js";
+import { pingTranscript } from "../ping.js";
 import { isRetryableError, withCircuitBreaker, withRetry } from "../retry.js";
 import type { BasecampRecordableType, ResolvedBasecampAccount } from "../types.js";
 import { markdownToBasecampHtml } from "./format.js";
@@ -91,12 +92,12 @@ export async function resolveCircleInfoCached(
   if (cached) return cached;
   try {
     const client = getClient(account);
-    const data = await rawOrThrow<{ room_url?: string; people?: Array<{ id: number }> }>(
-      await client.raw.GET(`/circles/${bucketId}.json` as any, {}),
-    );
-    const roomUrl = data?.room_url;
-    const transcriptId = roomUrl ? /\/chats\/(\d+)/.exec(roomUrl)?.[1] : undefined;
-    const participantCount = (data?.people?.length ?? 0) + 1;
+    const data = await client.pings.get(numId("ping", bucketId));
+    // A 204 or malformed response must not poison the cache for the life of the gateway.
+    if (!data || String(data.id) !== bucketId || !Array.isArray(data.people)) return undefined;
+    const transcriptId = pingTranscript(data);
+    if (!transcriptId) return undefined;
+    const participantCount = data.people.length + 1;
     const info: CircleInfo = { transcriptId, participantCount };
     circleInfoCache.set(key, info);
     return info;
@@ -130,7 +131,7 @@ type OutboundResult = OutboundOk | OutboundFail;
 
 /**
  * Post a line to a Campfire (or Ping) chat transcript.
- * POST /buckets/{bucketId}/chats/{transcriptId}/lines.json
+ * POST /chats/{transcriptId}/lines.json
  */
 export async function postCampfireLine(params: {
   bucketId: string;
@@ -241,6 +242,8 @@ function parsePeerId(peerId: string): { prefix: string; id: string } {
 export async function postReplyToEvent(params: {
   bucketId: string;
   recordingId: string;
+  /** Verified by matching a fetched line's bucket and parent, never a notification ID. */
+  transcriptId?: string;
   recordableType: BasecampRecordableType;
   peerId: string;
   content: string;
@@ -255,7 +258,7 @@ export async function postReplyToEvent(params: {
 
   // Pings: resolve the transcript ID from the circle's bucket ID
   if (parsed.prefix === "ping") {
-    const transcriptId = await resolvePingTranscriptCached(bucketId, account);
+    const transcriptId = params.transcriptId ?? (await resolvePingTranscriptCached(bucketId, account));
     if (!transcriptId) {
       return { ok: false, message: `Could not resolve Ping transcript for circle bucket=${bucketId}` };
     }

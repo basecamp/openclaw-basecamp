@@ -509,6 +509,7 @@ export function createBasecampTurnAdapter(msg: BasecampInboundMessage, options: 
               const result = await postReplyToEvent({
                 bucketId: msg.meta.bucketId,
                 recordingId: msg.meta.recordingId,
+                transcriptId: msg.meta.transcriptId,
                 recordableType: msg.meta.recordableType,
                 peerId: msg.peer.id,
                 content: htmlContent,
@@ -696,16 +697,9 @@ async function issueBasecampPairingChallenge(params: {
     senderIdLine: `Your Basecamp person ID: ${msg.sender.id}`,
     meta: { name: msg.sender.name },
     sendPairingReply: async (text) => {
-      // Challenge delivery via Basecamp Ping (circles endpoint — not in the
-      // OpenAPI spec, so raw client).
-      const { getClient, rawOrThrow } = await import("./basecamp-client.js");
+      const { sendPairingPing } = await import("./adapters/pairing.js");
       const account = resolveBasecampAccount(cfg, effectiveAccountId);
-      const client = getClient(account);
-      await rawOrThrow(
-        await client.raw.POST(`/circles/people/${msg.sender.id}/lines.json` as any, {
-          body: { content: `<p>${text}</p>` } as any,
-        }),
-      );
+      await sendPairingPing(account, msg.sender.id, text);
     },
     onReplyError: (err) => {
       slog.warn("pairing_challenge_delivery_failed", { correlationId, sender: msg.sender.id, error: String(err) });

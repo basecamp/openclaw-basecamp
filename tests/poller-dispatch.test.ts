@@ -10,7 +10,7 @@
  * - Webhook-active → 5x activity interval (via log assertion)
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,6 +82,7 @@ let assignmentsKnownIds = new Set<string>();
 vi.mock("../src/inbound/activity.js", () => ({
   pollActivityFeed: vi.fn(async () => ({
     events: activityEvents,
+    empty: activityEvents.length === 0,
     newestAt: activityEvents.length > 0 ? activityEvents[0].createdAt : undefined,
   })),
 }));
@@ -89,6 +90,7 @@ vi.mock("../src/inbound/activity.js", () => ({
 vi.mock("../src/inbound/readings.js", () => ({
   pollReadings: vi.fn(async () => ({
     events: readingsEvents,
+    empty: readingsEvents.length === 0,
     newestAt: readingsEvents.length > 0 ? readingsEvents[0].createdAt : undefined,
     processedSgids: readingsSgids,
   })),
@@ -105,6 +107,7 @@ vi.mock("../src/inbound/normalize.js", () => ({
   isSelfMessage: vi.fn((senderId: string, account: any) => senderId === account.personId),
 }));
 
+import { pollAssignments } from "../src/inbound/assignments.js";
 import { CursorStore } from "../src/inbound/cursors.js";
 import { startCompositePoller } from "../src/inbound/poller.js";
 import { resetReplayGuard } from "../src/inbound/replay-guard.js";
@@ -184,6 +187,64 @@ describe("poller dispatch flow", () => {
     resetReplayGuard();
     delete process.env.OPENCLAW_STATE_DIR;
     await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function pollOnce(onEvent: Parameters<typeof startCompositePoller>[0]["onEvent"]) {
+    const ac = new AbortController();
+    vi.mocked(pollAssignments).mockImplementationOnce(async () => {
+      ac.abort();
+      return { events: [], knownIds: new Set() };
+    });
+    await startCompositePoller({
+      account: baseAccount,
+      cfg: {},
+      abortSignal: ac.signal,
+      stateDir: tmpDir,
+      log,
+      onEvent,
+    });
+    resetReplayGuard();
+    return new CursorStore(tmpDir, baseAccount.accountId).load();
+  }
+
+  it("delivers the first new message after a successful empty snapshot and restart", async () => {
+    const onEvent = vi.fn().mockResolvedValue(true);
+    await pollOnce(onEvent);
+    activityEvents = [makeEvent("first activity")];
+    readingsEvents = [makeEvent("first reading")];
+    await pollOnce(onEvent);
+    expect(onEvent.mock.calls.map(([msg]) => msg.dedupKey)).toEqual([
+      activityEvents[0].dedupKey,
+      readingsEvents[0].dedupKey,
+    ]);
+  });
+
+  it("retries only failed turns after a partial batch failure without acknowledging them early", async () => {
+    const onEvent = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(true);
+    const initial = await pollOnce(onEvent);
+    readingsEvents = [makeEvent("retry me"), makeEvent("successful")];
+    readingsSgids = ["first", "second"];
+    expect((await pollOnce(onEvent)).readingsSince).toEqual(initial.readingsSince);
+    expect(mockClient.raw.PUT).not.toHaveBeenCalled();
+    expect((await pollOnce(onEvent)).readingsSince).toEqual(readingsEvents[0].createdAt);
+    expect(onEvent.mock.calls.map(([msg]) => msg.dedupKey)).toEqual([
+      readingsEvents[0].dedupKey,
+      readingsEvents[1].dedupKey,
+      readingsEvents[0].dedupKey,
+    ]);
+    expect(mockClient.raw.PUT).toHaveBeenCalledWith("/my/unreads.json", { body: { readables: readingsSgids } });
+  });
+
+  it("retries a failed mark-read without running the successful turn again", async () => {
+    const onEvent = vi.fn().mockResolvedValue(true);
+    const initial = await pollOnce(onEvent);
+    readingsEvents = [makeEvent("once")];
+    readingsSgids = ["sgid"];
+    mockClient.raw.PUT.mockRejectedValueOnce(new Error("offline"));
+    expect((await pollOnce(onEvent)).readingsSince).toEqual(initial.readingsSince);
+    expect((await pollOnce(onEvent)).readingsSince).toEqual(readingsEvents[0].createdAt);
+    expect(mockClient.raw.PUT).toHaveBeenCalledTimes(2);
+    expect(onEvent).toHaveBeenCalledTimes(1);
   });
 
   it("dispatches activity events and advances cursor", async () => {

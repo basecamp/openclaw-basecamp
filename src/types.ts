@@ -136,6 +136,8 @@ export type BasecampInboundMeta = {
   recordableType: BasecampRecordableType;
   /** Child recording ID (comment or chat line). */
   messageId?: string;
+  /** Parent chat verified against a fetched line, including for ping:<circle> peers. */
+  transcriptId?: string;
   eventKind: BasecampEventKind;
   /** Person SGIDs found in bc-attachment tags. */
   mentions: string[];
@@ -207,6 +209,7 @@ export type BasecampActivityEvent = {
   app_url?: string;
   bucket: {
     id: number;
+    type?: string;
     name: string;
     app_url?: string;
   };
@@ -244,8 +247,8 @@ export type BasecampReadingsEntry = {
   updated_at?: string;
   section?: string;
   unread_count?: number;
-  unread_at?: string;
-  read_at?: string;
+  unread_at?: string | null;
+  read_at?: string | null;
   readable_sgid?: string;
   readable_identifier?: string;
   title?: string;
@@ -257,9 +260,9 @@ export type BasecampReadingsEntry = {
   creator?: {
     id: number;
     name: string;
-    email_address?: string;
+    email_address?: string | null;
     avatar_url?: string;
-    attachable_sgid?: string;
+    attachable_sgid?: string | null;
   };
   participants?: Array<{
     id: number;
@@ -267,6 +270,10 @@ export type BasecampReadingsEntry = {
   }>;
   previewable_attachments?: Array<{
     sgid?: string;
+    download_url?: string;
+    preview_url?: string;
+    byte_size?: number;
+    filename?: string;
     url?: string;
     content_type?: string;
   }>;

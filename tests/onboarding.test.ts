@@ -51,7 +51,8 @@ vi.mock("../src/basecamp-client.js", () => ({
 const mockDiscoverIdentity = vi.fn();
 const mockFileTokenStoreSave = vi.fn().mockResolvedValue(undefined);
 
-vi.mock("@37signals/basecamp/oauth", () => ({
+vi.mock("@37signals/basecamp/oauth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@37signals/basecamp/oauth")>()),
   discoverIdentity: (...args: any[]) => mockDiscoverIdentity(...args),
   FileTokenStore: class {
     constructor(public path: string) {}
@@ -269,7 +270,16 @@ describe("basecampSetupWizard", () => {
   });
 
   describe("finalize — OAuth path", () => {
-    it("configures a new account via OAuth when no CLI profiles available", async () => {
+    it.each([
+      { source: "Basecamp 5", accounts: [{ id: 12345, name: "Test Co" }] },
+      {
+        source: "Launchpad",
+        accounts: [
+          { id: 44, name: "Other", product: "hey" },
+          { id: 12345, name: "Test Co", product: "bc3" },
+        ],
+      },
+    ])("configures a new account via $source without CLI profiles", async ({ accounts: discovered }) => {
       mockCliProfileListFull.mockRejectedValue(new Error("not installed"));
       mockResolveTokenFilePath.mockReturnValue("/tmp/tokens/default.json");
       mockInteractiveLogin.mockResolvedValue({
@@ -279,7 +289,7 @@ describe("basecampSetupWizard", () => {
       });
       mockDiscoverIdentity.mockResolvedValue({
         identity: { id: 99, firstName: "Bot", lastName: "User", emailAddress: "bot@test.com" },
-        accounts: [{ id: 12345, name: "Test Co", product: "bc3" }],
+        accounts: discovered,
       });
 
       const prompter = createPrompter({
@@ -770,31 +780,26 @@ describe("basecampPairingAdapter", () => {
   });
 
   describe("notifyApproval", () => {
-    it("sends a Ping via SDK client raw POST", async () => {
-      const mockRawPOST = vi.fn().mockResolvedValue({ data: {}, response: { ok: true } });
-      const { getClient } = vi.mocked(await import("../src/basecamp-client.js"));
-      vi.mocked(getClient).mockReturnValue({
-        authorization: { getInfo: vi.fn() },
-        projects: { list: vi.fn() },
-        raw: { POST: mockRawPOST },
-      } as any);
+    it("posts the approval to the recipient's direct Ping", async () => {
+      const create = vi
+        .fn()
+        .mockResolvedValue({ id: 5, people: [{ id: 42 }], links: { lines: "/buckets/5/chats/6/lines.json" } });
+      const createLine = vi.fn();
+      const { getClient } = await import("../src/basecamp-client.js");
+      vi.mocked(getClient).mockReturnValue({ pings: { create }, campfires: { createLine } } as any);
 
       await basecampPairingAdapter.notifyApproval!({
         cfg: cfgWithAccounts({ default: { personId: "1", token: "tok" } }),
         id: "42",
       });
-      expect(mockRawPOST).toHaveBeenCalledTimes(1);
-      expect(mockRawPOST.mock.calls[0][0]).toContain("/circles/people/42/lines.json");
+      expect(create).toHaveBeenCalledWith({ userIds: [42] });
+      expect(createLine).toHaveBeenCalledWith(6, { content: expect.any(String) });
     });
 
     it("does not throw on SDK client failure", async () => {
-      const mockRawPOST = vi.fn().mockRejectedValue(new Error("network error"));
-      const { getClient } = vi.mocked(await import("../src/basecamp-client.js"));
-      vi.mocked(getClient).mockReturnValue({
-        authorization: { getInfo: vi.fn() },
-        projects: { list: vi.fn() },
-        raw: { POST: mockRawPOST },
-      } as any);
+      const create = vi.fn().mockRejectedValue(new Error("network error"));
+      const { getClient } = await import("../src/basecamp-client.js");
+      vi.mocked(getClient).mockReturnValue({ pings: { create } } as any);
 
       await expect(
         basecampPairingAdapter.notifyApproval!({
