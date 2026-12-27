@@ -41,7 +41,16 @@ vi.mock("../../src/basecamp-client.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/basecamp-client.js")>();
   return {
     ...actual,
-    getClient: vi.fn(() => ({ raw: { POST: mockPingPost } })),
+    getClient: vi.fn(() => ({
+      pings: {
+        create: async ({ userIds }: { userIds: number[] }) => ({
+          id: 456,
+          people: [{ id: userIds[0] }],
+          room_url: "/buckets/456/chats/987.json",
+        }),
+      },
+      campfires: { createLine: mockPingPost },
+    })),
     rawOrThrow: vi.fn(async (result: unknown) => result),
   };
 });

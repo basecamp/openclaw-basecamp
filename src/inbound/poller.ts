@@ -83,15 +83,13 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
       resolve();
       return;
     }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    function finish() {
+      signal?.removeEventListener("abort", finish);
+      clearTimeout(timer);
+      resolve();
+    }
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
   });
 }
 
@@ -182,6 +180,7 @@ export async function startCompositePoller(opts: CompositePollerOptions): Promis
           return (await onEvent(event)) ? ("dispatched" as const) : ("dropped" as const);
         },
       );
+      if (result.kind === "inflight") return "error";
       return result.kind === "processed" ? result.value : "deduped";
     } catch (err) {
       slog.error("dispatch_error", { feed, key: event.dedupKey, error: String(err) });
@@ -347,11 +346,14 @@ export async function startCompositePoller(opts: CompositePollerOptions): Promis
                 : undefined,
             });
           }
-          if (result.newestAt) {
-            cursors.setActivitySince(result.newestAt);
+          // An empty first page is a successful snapshot too. Use the epoch
+          // so clock skew cannot hide the first real event after a restart.
+          const baseline = result.newestAt ?? (result.empty ? new Date(0).toISOString() : undefined);
+          if (baseline) {
+            cursors.setActivitySince(baseline);
             await saveCursorsWithRetry(cursors, slog);
             activityBootstrapped = true;
-            slog.info("poll_bootstrap", { feed: "activity", fetched: result.events.length, cursor: result.newestAt });
+            slog.info("poll_bootstrap", { feed: "activity", fetched: result.events.length, cursor: baseline });
           } else {
             slog.info("poll_bootstrap_empty", { feed: "activity", fetched: result.events.length });
           }
@@ -360,12 +362,15 @@ export async function startCompositePoller(opts: CompositePollerOptions): Promis
           let dispatched = 0;
           let dropped = 0;
           let deduped = 0;
+          let failed = false;
           for (const event of result.events) {
             const outcome = await processGuardedEvent("activity", event, { crossSource: true });
             if (outcome === "dispatched") dispatched++;
             else if (outcome === "dropped") dropped++;
             else if (outcome === "deduped") deduped++;
+            else if (outcome === "error") failed = true;
           }
+          if (failed) throw new Error("Incomplete activity dispatch, retaining cursor for retry");
 
           if (result.newestAt) {
             cursors.setActivitySince(result.newestAt);
@@ -401,6 +406,7 @@ export async function startCompositePoller(opts: CompositePollerOptions): Promis
         const result = await pollReadings({
           account,
           since: cursors.get().readingsSince,
+          isBootstrap: !readingsBootstrapped,
           circuitBreaker: { instance: cb, key: "readings" },
           log,
         });
@@ -412,11 +418,14 @@ export async function startCompositePoller(opts: CompositePollerOptions): Promis
           } catch (err) {
             slog.warn("readings_mark_read_failed", { error: String(err) });
           }
-          if (result.newestAt) {
-            cursors.setReadingsSince(result.newestAt);
+          // An empty first page is a successful snapshot too. Use the epoch
+          // so clock skew cannot hide the first real event after a restart.
+          const baseline = result.newestAt ?? (result.empty ? new Date(0).toISOString() : undefined);
+          if (baseline) {
+            cursors.setReadingsSince(baseline);
             await saveCursorsWithRetry(cursors, slog);
             readingsBootstrapped = true;
-            slog.info("poll_bootstrap", { feed: "readings", fetched: result.events.length, cursor: result.newestAt });
+            slog.info("poll_bootstrap", { feed: "readings", fetched: result.events.length, cursor: baseline });
           } else {
             slog.info("poll_bootstrap_empty", { feed: "readings", fetched: result.events.length });
           }
@@ -425,22 +434,19 @@ export async function startCompositePoller(opts: CompositePollerOptions): Promis
           let dispatched = 0;
           let dropped = 0;
           let deduped = 0;
+          let failed = false;
           for (const event of result.events) {
             const outcome = await processGuardedEvent("readings", event, { crossSource: true });
             if (outcome === "dispatched") dispatched++;
             else if (outcome === "dropped") dropped++;
             else if (outcome === "deduped") deduped++;
+            else if (outcome === "error") failed = true;
           }
+          if (failed) throw new Error("Incomplete readings dispatch, retaining cursor for retry");
 
-          // Mark processed readings as read so they don't reappear
-          if (result.processedSgids.length > 0) {
-            try {
-              await markReadingsRead(result.processedSgids);
-              slog.debug("readings_marked_read", { count: result.processedSgids.length });
-            } catch (err) {
-              slog.warn("readings_mark_read_failed", { error: String(err) });
-            }
-          }
+          // On a failed PUT retry this batch. Committed replay keys protect
+          // successful turns, even if the gateway restarts between attempts.
+          await markReadingsRead(result.processedSgids);
 
           if (result.newestAt) {
             cursors.setReadingsSince(result.newestAt);

@@ -48,7 +48,16 @@ vi.mock("../src/basecamp-client.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/basecamp-client.js")>();
   return {
     ...actual,
-    getClient: vi.fn(() => ({ raw: { POST: mockPingPost } })),
+    getClient: vi.fn(() => ({
+      pings: {
+        create: async ({ userIds }: { userIds: number[] }) => ({
+          id: 456,
+          people: [{ id: userIds[0] }],
+          room_url: "/buckets/456/chats/987.json",
+        }),
+      },
+      campfires: { createLine: mockPingPost },
+    })),
     rawOrThrow: vi.fn(async (result: unknown) => result),
   };
 });
@@ -703,7 +712,10 @@ describe("DM policy (ingress resolver)", () => {
       expect.objectContaining({ channel: "basecamp", id: "777" }),
     );
     // Challenge delivered as a Basecamp Ping via the circles endpoint
-    expect(mockPingPost).toHaveBeenCalledWith("/circles/people/777/lines.json", expect.anything());
+    expect(mockPingPost).toHaveBeenCalledWith(
+      987,
+      expect.objectContaining({ content: expect.stringContaining("777") }),
+    );
   });
 
   it("allows DMs when dmPolicy is 'pairing' and sender in allowFrom", async () => {

@@ -6,12 +6,11 @@
  * exact name (case-insensitive), partial name, or email prefix.
  */
 
-import type { Person } from "@37signals/basecamp";
+import type { Person, Project } from "@37signals/basecamp";
 import type { ChannelResolveResult } from "openclaw/plugin-sdk/channel-contract";
 import { getClient } from "../basecamp-client.js";
 import { resolveBasecampAccount } from "../config.js";
 import type { ChannelResolverAdapter } from "../sdk-types.js";
-import type { BasecampProject } from "../types.js";
 
 function matchPerson(input: string, people: Person[]): Person | undefined {
   const lower = input.toLowerCase();
@@ -35,7 +34,7 @@ function matchPerson(input: string, people: Person[]): Person | undefined {
   return undefined;
 }
 
-function matchProject(input: string, projects: BasecampProject[]): BasecampProject | undefined {
+function matchProject(input: string, projects: Project[]): Project | undefined {
   const lower = input.toLowerCase();
 
   // Exact bucket ID match (with or without prefix)
@@ -90,7 +89,7 @@ export const basecampResolverAdapter: ChannelResolverAdapter = {
     }
 
     if (kind === "group") {
-      let projects: BasecampProject[];
+      let projects: Project[];
       try {
         const client = getClient(account);
         projects = await client.projects.list();

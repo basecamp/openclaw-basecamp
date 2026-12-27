@@ -390,18 +390,18 @@ export const basecampSetupWizard: ChannelSetupWizard = {
     }
 
     // Step 3: Discover identity
-    type DiscoveredAccount = { id: number; name: string; product: string; href: string; appHref: string };
+    type DiscoveredAccount = { id: number; name: string };
     let discoveredAccounts: DiscoveredAccount[] = [];
     let identityId: number | undefined;
     let identityName: string | undefined;
 
     if (accessToken) {
       try {
-        const { discoverIdentity } = await import("@37signals/basecamp/oauth");
+        const { discoverIdentity, filterAccountsByProduct } = await import("@37signals/basecamp/oauth");
         const info = await discoverIdentity(accessToken);
         identityId = info.identity.id;
         identityName = [info.identity.firstName, info.identity.lastName].filter(Boolean).join(" ");
-        discoveredAccounts = info.accounts.filter((a: DiscoveredAccount) => a.product === "bc3");
+        discoveredAccounts = filterAccountsByProduct(info.accounts, "bc3").accounts;
       } catch {
         // Discovery failed — fall back to manual entry
       }

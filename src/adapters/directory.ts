@@ -87,7 +87,7 @@ export const basecampDirectoryAdapter: ChannelDirectoryAdapter = createChannelDi
       kind: "user" as const,
       id: String(p.id),
       name: p.name,
-      handle: p.email_address,
+      handle: p.email_address ?? undefined,
       avatarUrl: p.avatar_url,
     }));
   },
@@ -148,7 +148,7 @@ export const basecampDirectoryAdapter: ChannelDirectoryAdapter = createChannelDi
       kind: "user" as const,
       id: String(p.id),
       name: p.name,
-      handle: p.email_address,
+      handle: p.email_address ?? undefined,
       avatarUrl: p.avatar_url,
     }));
   },

@@ -10,7 +10,8 @@ import { getClient, rawOrThrow } from "../basecamp-client.js";
 import type { CircuitBreaker } from "../circuit-breaker.js";
 import { withCircuitBreaker } from "../retry.js";
 import type { BasecampInboundMessage, BasecampReadingsEntry, ResolvedBasecampAccount } from "../types.js";
-import { normalizeReadingsEvent } from "./normalize.js";
+import { expandChatReading } from "./chat-readings.js";
+import { normalizeReadingsEvent, readingTimestamp } from "./normalize.js";
 
 export interface ReadingsPollResult {
   events: BasecampInboundMessage[];
@@ -18,12 +19,16 @@ export interface ReadingsPollResult {
   newestAt: string | undefined;
   /** Readable SGIDs of all processed entries — passed to the SDK mark-read call in the poller. */
   processedSgids: string[];
+  /** Only a valid, empty inbox can establish an empty baseline. */
+  empty?: boolean;
 }
 
 export interface ReadingsPollerOptions {
   account: ResolvedBasecampAccount;
   /** Initial cursor — only process readings newer than this. */
   since?: string;
+  /** Take a snapshot without fetching historical chat content. */
+  isBootstrap?: boolean;
   /** Circuit breaker for fail-fast on repeated API failures. */
   circuitBreaker?: { instance: CircuitBreaker; key: string };
   log?: {
@@ -44,11 +49,9 @@ export async function pollReadings(opts: ReadingsPollerOptions): Promise<Reading
 
   const fetchReadings = async () => {
     const client = getClient(account);
-    return rawOrThrow<{
-      unreads: BasecampReadingsEntry[];
-      reads?: BasecampReadingsEntry[];
-      memories?: BasecampReadingsEntry[];
-    }>(await client.raw.GET("/my/readings.json" as any, {}));
+    const result = await client.raw.GET("/my/readings.json", {});
+    if (result.response.status === 204) return { unreads: [] };
+    return rawOrThrow<{ unreads: BasecampReadingsEntry[] }>(result);
   };
 
   const data = opts.circuitBreaker
@@ -67,44 +70,49 @@ export async function pollReadings(opts: ReadingsPollerOptions): Promise<Reading
   }
   if (unreads.length === 0) {
     log?.debug?.(`[${account.accountId}] readings returned empty unreads array`);
-    return { events: [], newestAt: undefined, processedSgids: [] };
+    return { events: [], newestAt: undefined, processedSgids: [], empty: true };
   }
 
-  log?.debug?.(`[${account.accountId}] readings returned ${unreads.length} unreads`);
-
-  // Filter by cursor timestamp if provided
-  const filtered = since
-    ? unreads.filter((r) => {
-        const ts = r.unread_at ?? r.created_at;
-        return ts > since;
-      })
-    : unreads;
-
   const events: BasecampInboundMessage[] = [];
-  const processedSgids: string[] = [];
+  const chatLines = new Map<string, BasecampInboundMessage>();
+  const processed = new Set<string>();
+  const failed = new Set<string>();
   let newestAt: string | undefined;
+  let incomplete = false;
 
-  for (const raw of filtered) {
+  for (const raw of unreads) {
     try {
+      const ts = readingTimestamp(raw);
+      if (!Number.isFinite(Date.parse(ts))) throw new Error("Invalid reading timestamp");
+      if (since && Date.parse(ts) <= Date.parse(since)) continue;
+
       const normalized = normalizeReadingsEvent(raw, account);
-
-      // Always mark the item as processed regardless of normalization outcome.
-      // Unknown types return null (dropped with metric), but the unread must still
-      // be recorded to prevent infinite re-polling of the same item every cycle.
-      if (raw.readable_sgid) {
-        processedSgids.push(raw.readable_sgid);
+      if (!normalized && !opts.isBootstrap && (raw.type === "Chat" || raw.type === "Mention" || raw.type === "Ping")) {
+        throw new Error("Unresolved chat or mention target");
       }
-      const ts = raw.unread_at ?? raw.created_at;
-      if (!newestAt || ts > newestAt) {
-        newestAt = ts;
+      if (normalized && !opts.isBootstrap) {
+        const type = normalized.meta.recordableType;
+        if (type === "Chat::Transcript" || type === "Chat::Line") {
+          for (const line of await expandChatReading(raw, normalized, account)) {
+            // The same line can appear under Chat and Mention in either order.
+            if (!chatLines.has(line.dedupKey) || line.meta.mentionsAgent) chatLines.set(line.dedupKey, line);
+          }
+        } else {
+          events.push(normalized);
+        }
       }
-
-      if (!normalized) continue;
-      events.push(normalized);
+      // Continue consuming unsupported kinds, but never acknowledge a failed fetch.
+      if (raw.readable_sgid) processed.add(raw.readable_sgid);
+      if (!newestAt || Date.parse(ts) > Date.parse(newestAt)) newestAt = ts;
     } catch (err) {
-      log?.warn?.(`[${account.accountId}] failed to normalize reading id=${raw.id}: ${String(err)}`);
+      incomplete = true;
+      if (raw.readable_sgid) failed.add(raw.readable_sgid);
+      log?.warn?.(`[${account.accountId}] failed to process reading id=${raw.id}: ${String(err)}`);
     }
   }
 
-  return { events, newestAt, processedSgids };
+  for (const sgid of failed) processed.delete(sgid);
+  events.push(...chatLines.values());
+  events.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  return { events, newestAt: incomplete ? undefined : newestAt, processedSgids: [...processed] };
 }

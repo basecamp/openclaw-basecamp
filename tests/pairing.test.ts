@@ -10,12 +10,8 @@ vi.mock("openclaw/plugin-sdk/channel-status", () => ({
 }));
 
 const mockClient = {
-  raw: {
-    GET: vi.fn(),
-    POST: vi.fn(),
-    PUT: vi.fn(),
-    DELETE: vi.fn(),
-  },
+  pings: { create: vi.fn() },
+  campfires: { createLine: vi.fn() },
 };
 
 vi.mock("../src/basecamp-client.js", () => ({
@@ -71,28 +67,27 @@ describe("basecampPairingAdapter", () => {
 
   describe("notifyApproval", () => {
     it("calls SDK client to post a Ping message", async () => {
-      mockClient.raw.POST.mockResolvedValue({
-        data: { id: 1 },
-        response: { ok: true, headers: new Map() },
+      mockClient.pings.create.mockResolvedValue({
+        id: 1,
+        people: [{ id: 42 }],
+        links: { lines: "https://3.basecampapi.com/5/buckets/1/chats/225/lines.json" },
       });
-
-      await basecampPairingAdapter.notifyApproval!({
-        cfg: {} as any,
-        id: "42",
-      });
-
-      expect(mockClient.raw.POST).toHaveBeenCalledWith(
-        expect.stringContaining("/circles/people/42/lines.json"),
-        expect.objectContaining({
-          body: expect.objectContaining({
-            content: expect.stringContaining("You have been approved!"),
-          }),
-        }),
-      );
+      await basecampPairingAdapter.notifyApproval!({ cfg: {} as any, id: "42" });
+      expect(mockClient.pings.create).toHaveBeenCalledWith({ userIds: [42] });
+      expect(mockClient.campfires.createLine).toHaveBeenCalledWith(225, { content: "You have been approved!" });
     });
 
+    it.each([[], [{ id: 9 }], [{ id: 42 }, { id: 9 }]].map((people) => ({ people })))(
+      "does not send a code when the Ping does not confirm one recipient ($people)",
+      async ({ people }) => {
+        mockClient.pings.create.mockResolvedValue({ id: 1, people, room_url: "/buckets/1/chats/225.json" });
+        await basecampPairingAdapter.notifyApproval!({ cfg: {} as any, id: "42" });
+        expect(mockClient.campfires.createLine).not.toHaveBeenCalled();
+      },
+    );
+
     it("swallows errors silently", async () => {
-      mockClient.raw.POST.mockRejectedValue(new Error("network error"));
+      mockClient.pings.create.mockRejectedValue(new Error("network error"));
 
       // Should not throw
       await expect(basecampPairingAdapter.notifyApproval!({ cfg: {} as any, id: "42" })).resolves.toBeUndefined();
