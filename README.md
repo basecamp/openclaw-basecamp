@@ -187,6 +187,22 @@ The directory is declared in the manifest's `backupResources`, so `openclaw back
 
 ## Development
 
+The lockfile tests the minimum supported OpenClaw SDK. For a second pass on
+the current host, use a clean checkout and a Node version supported by that
+host (for 2026.12.21, Node 24.16+ on the 24.x line or Node 26.1+).
+
+```sh
+npm ci
+npm install --no-save openclaw@2026.12.21
+npm run check
+bash scripts/verify-pack.sh
+```
+
+Use `id:<personId>` for person-specific `buckets.*.toolsBySender` keys.
+Legacy numeric keys still work. An explicit `id:` rule takes precedence.
+
+### Local checkout
+
 ```sh
 git clone <repo-url>
 cd openclaw-basecamp
