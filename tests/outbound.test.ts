@@ -443,6 +443,7 @@ describe("outbound.sendBasecampMedia", () => {
     expect(mockClient.attachments.create).not.toHaveBeenCalled();
   });
 
+  // Use a public IP literal for mocked fetches so the SDK guard needs no live DNS.
   it("rejects remote media larger than the account's media limit", async () => {
     const accountId = nextAccountId();
     const index = await getRecordingIndex(accountId, stateDir);
@@ -457,7 +458,7 @@ describe("outbound.sendBasecampMedia", () => {
           cfg: makeCfg(accountId, { mediaMaxMb: 1 }),
           to: "recording:779",
           text: "huge",
-          mediaUrl: "https://example.com/huge.png",
+          mediaUrl: "https://93.184.216.34/huge.png",
           accountId,
         }),
       ).rejects.toThrow(/exceeds the 1 MB limit/);
@@ -502,7 +503,7 @@ describe("outbound.sendBasecampMedia", () => {
         cfg: makeCfg(accountId),
         to: "recording:782",
         text: "x",
-        mediaUrl: "https://example.com/gone.png",
+        mediaUrl: "https://93.184.216.34/gone.png",
         accountId,
       });
     };

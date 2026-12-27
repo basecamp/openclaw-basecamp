@@ -36,8 +36,22 @@ const SecretValueSchema = registerSensitiveConfigSchema(buildSecretInputSchema()
 
 const { accountShape, rootPolicyShape } = buildChannelAccountSchemaParts();
 
+// Preserve the original account shape for 2026.8 installs and keep the
+// generated manifest stable when newer hosts omit this legacy field.
+// Current OpenClaw migrates its values to automation delivery via doctor.
+const legacyAccountFields = {
+  heartbeatVisibility: z
+    .strictObject({
+      showOk: z.boolean().optional(),
+      showAlerts: z.boolean().optional(),
+      useIndicator: z.boolean().optional(),
+    })
+    .optional(),
+};
+
 const BasecampAccountSchemaBase = z
   .object({
+    ...legacyAccountFields,
     ...accountShape,
     /** Path to a file containing the OAuth/bearer token. Sugar for {source:"file"} SecretRefs. */
     tokenFile: z.string().optional(),

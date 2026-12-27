@@ -144,6 +144,17 @@ describe("groups.resolveToolPolicy", () => {
     expect(unmatched).toEqual({ allow: ["read"] });
   });
 
+  it("keeps an explicit ID rule ahead of a legacy numeric wildcard-bucket entry", () => {
+    const toolsBySender = { "id:777": { allow: ["read"] }, "777": { allow: ["read", "write"] } };
+    const result = basecampGroupAdapter.resolveToolPolicy!({
+      cfg: cfg({ buckets: { "*": { toolsBySender } } }),
+      groupId: "bucket:123",
+      senderId: "777",
+    } as any);
+    expect(result).toEqual({ allow: ["read"] });
+    expect(toolsBySender["777"].allow).toEqual(["read", "write"]);
+  });
+
   it("senderPolicyMode 'never' skips wildcard toolsBySender but keeps base tools", () => {
     const config = cfg({
       buckets: {

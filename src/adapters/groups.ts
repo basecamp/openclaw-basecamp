@@ -39,6 +39,19 @@ export function resolveBasecampBucketConfig(
   return buckets["*"];
 }
 
+// The SDK used to treat bare numeric keys as person IDs. Newer hosts
+// require an explicit prefix and throw during policy resolution without it.
+function senderPolicies(policies: BasecampBucketConfig["toolsBySender"]) {
+  if (!policies) return undefined;
+  const normalized: NonNullable<typeof policies> = Object.create(null);
+  for (const [key, policy] of Object.entries(policies)) {
+    const id = /^\d+$/.test(key) ? `id:${key}` : key;
+    // An explicit rule wins even if both forms exist in a migrated config.
+    normalized[id] = policies[id] ?? policy;
+  }
+  return normalized;
+}
+
 /**
  * Project the `buckets` config into the SDK groups scope tree: the wildcard
  * entry becomes `defaults`, every other bucket a scope node keyed by id.
@@ -51,7 +64,7 @@ export function buildBasecampScopeTree(cfg: Record<string, unknown>): ScopeTree 
     scopes[bucketId] = {
       requireMention: bucket.requireMention,
       tools: bucket.tools,
-      toolsBySender: bucket.toolsBySender,
+      toolsBySender: senderPolicies(bucket.toolsBySender),
     };
   }
   return {
@@ -59,7 +72,7 @@ export function buildBasecampScopeTree(cfg: Record<string, unknown>): ScopeTree 
       ? {
           requireMention: defaults.requireMention,
           tools: defaults.tools,
-          toolsBySender: defaults.toolsBySender,
+          toolsBySender: senderPolicies(defaults.toolsBySender),
         }
       : undefined,
     scopes,

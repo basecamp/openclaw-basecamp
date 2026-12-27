@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -19,6 +19,15 @@ describe("CursorStore", () => {
     const store = new CursorStore(tmpDir, "acct-1");
     const cursors = await store.load();
     expect(cursors).toEqual({});
+  });
+
+  it.each(["{", "null", "[]", "false"])("recovers from invalid state %s and can save again", async (input) => {
+    await writeFile(join(tmpDir, "cursors-acct-1.json"), input);
+    const store = new CursorStore(tmpDir, "acct-1");
+    expect(await store.load()).toEqual({});
+    store.setCustom("key", "value");
+    await store.save();
+    expect(await new CursorStore(tmpDir, "acct-1").load()).toEqual({ custom: { key: "value" } });
   });
 
   it("round-trips activitySince through save and load", async () => {
